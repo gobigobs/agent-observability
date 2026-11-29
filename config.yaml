@@ -1,0 +1,48 @@
+# agent-observability — config (no secrets in this file, ever)
+server:
+  host: "127.0.0.1"
+  port: 8005
+
+llm:
+  # Primary model served by local Ollama. Only qwen2.5:3b-instruct is
+  # downloaded on this machine, so the shadow candidate is the SAME model
+  # with a different config (temperature 0.9 vs 0.2) — see README.
+  primary_model: "qwen2.5:3b-instruct"
+  primary_temperature: 0.2
+  shadow_temperature: 0.9
+  max_tokens: 60
+  ollama_url: "http://127.0.0.1:11434"
+  # If Ollama is unreachable, the agent falls back to a deterministic mock
+  # LLM that is clearly labelled "mock-llm" in every trace and on the
+  # dashboard. Set LLM_MODE=mock to force it (fast, for tests).
+  timeout_seconds: 120
+
+shadow:
+  # 5% of requests, deterministic: every 20th request gets a shadow run.
+  # Deterministic on purpose so the demo reliably shows shadow traffic.
+  every_nth_request: 20
+
+# SLOs — chosen for a local-CPU Ollama setup, not a GPU cloud.
+# Tool calls are local lookups (fast); end-to-end is dominated by the
+# 3B model generating on CPU, hence the 60 s e2e budget.
+slos:
+  tool_call_p95_ms: 2000
+  end_to_end_p95_ms: 60000
+  max_error_rate_pct: 5.0
+  min_positive_feedback_pct: 70.0
+
+# Reference hosted price for the same class of 3B model, used ONLY to show
+# what these tokens *would* cost on a paid API. Local Ollama inference
+# costs ₹0 — the dashboard says so next to the number.
+# (Rates are reference values, not a bill.)
+pricing_reference:
+  qwen2.5:3b-instruct:
+    input_usd_per_1m: 0.15
+    output_usd_per_1m: 0.60
+  mock-llm:
+    input_usd_per_1m: 0.0
+    output_usd_per_1m: 0.0
+usd_to_inr: 83.0
+
+database:
+  path: "data/observability.db"

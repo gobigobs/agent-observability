@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Observability — Atti Cafe QA Agent</title>
+<style>
+  :root { --bg:#0f1115; --card:#1a1e27; --line:#2a3040; --text:#e8eaf0; --muted:#9aa3b2;
+          --green:#3fb97f; --red:#e5534b; --amber:#e3a008; --accent:#6ea8fe; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text);
+         font-family:system-ui,-apple-system,"Segoe UI",sans-serif; }
+  header { padding:20px 28px 8px; }
+  header h1 { margin:0 0 4px; font-size:24px; }
+  header p { margin:0; color:var(--muted); font-size:14px; }
+  .wrap { padding:16px 28px 32px; display:grid; gap:16px; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  .card .label { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
+  .card .value { font-size:26px; font-weight:700; margin-top:4px; }
+  .card .sub { color:var(--muted); font-size:12px; margin-top:2px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px 18px; }
+  section h2 { margin:0 0 10px; font-size:16px; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-weight:600; }
+  .badge { display:inline-block; padding:2px 9px; border-radius:20px; font-size:12px; font-weight:700; }
+  .pass { background:#123524; color:var(--green); }
+  .fail { background:#3a1d1d; color:var(--red); }
+  .nodata { background:#2a2f3a; color:var(--muted); }
+  .muted { color:var(--muted); font-size:13px; }
+  .two { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  @media (max-width:900px){ .two{ grid-template-columns:1fr; } }
+  .askrow { display:flex; gap:8px; }
+  input[type=text] { flex:1; padding:10px 12px; border-radius:8px; border:1px solid var(--line);
+                    background:#10131a; color:var(--text); font-size:15px; }
+  button { padding:10px 18px; border:0; border-radius:8px; background:var(--accent);
+           color:#08131f; font-weight:700; cursor:pointer; }
+  button.ghost { background:transparent; border:1px solid var(--line); color:var(--text); }
+  #answer { margin-top:12px; font-size:15px; line-height:1.5; }
+  .fb { margin-top:8px; display:flex; gap:8px; align-items:center; }
+  .neg { color:#f0b4b0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Agent Observability — Atti Cafe QA Agent</h1>
+  <p>Every number below comes from real OpenTelemetry traces of this demo agent
+     (SQLite spans table). Local Ollama inference costs ₹0 — “cost” is a reference
+     hosted rate, labelled as such. Refreshes every 5 s.</p>
+</header>
+<div class="wrap">
+  <div class="cards" id="totals"></div>
+
+  <section>
+    <h2>Ask the agent</h2>
+    <div class="askrow">
+      <input type="text" id="q" placeholder="e.g. What is the price of chicken popcorn?" value="What is the price of chicken popcorn?">
+      <button onclick="ask()">Ask</button>
+    </div>
+    <div id="answer"></div>
+    <div class="fb" id="fb" style="display:none">
+      <span class="muted">Was this answer useful?</span>
+      <button class="ghost" onclick="sendFeedback('up')">👍 Yes</button>
+      <button class="ghost" onclick="sendFeedback('down')">👎 No</button>
+      <span id="fbmsg" class="muted"></span>
+    </div>
+  </section>
+
+  <section>
+    <h2>Latency SLOs</h2>
+    <table><thead><tr><th>SLO</th><th>Actual</th><th>Status</th></tr></thead>
+    <tbody id="slos"></tbody></table>
+    <p class="muted">SLOs: p95 tool-call &lt; 2000 ms · p95 end-to-end &lt; 60000 ms (local CPU Ollama)
+       · error rate &lt; 5% · positive feedback ≥ 70% (needs ≥ 5 votes to evaluate).</p>
+  </section>
+
+  <div class="two">
+    <section>
+      <h2>Tokens &amp; cost — per model</h2>
+      <table><thead><tr><th>Model</th><th>Reqs</th><th>Tokens</th><th>Ref. cost ₹</th><th>Errors</th><th>p95 ms</th></tr></thead>
+      <tbody id="per-model"></tbody></table>
+      <p class="muted">Reference cost only — local Ollama cost is ₹0.</p>
+    </section>
+    <section>
+      <h2>Tool calls — per tool</h2>
+      <table><thead><tr><th>Tool</th><th>Calls</th><th>avg ms</th><th>p95 ms</th><th>Errors</th></tr></thead>
+      <tbody id="per-tool"></tbody></table>
+    </section>
+  </div>
+
+  <div class="two">
+    <section>
+      <h2>Shadow traffic — 5% (every 20th request)</h2>
+      <div id="shadow"></div>
+      <p class="muted">Shadow runs the same model with the candidate config (temperature 0.9 vs primary 0.2).
+         Its output is recorded and compared, never shown to the user.</p>
+    </section>
+    <section>
+      <h2>User feedback</h2>
+      <div id="feedback"></div>
+    </section>
+  </div>
+
+  <section>
+    <h2>Recent requests</h2>
+    <table><thead><tr><th>#</th><th>Question</th><th>Model</th><th>Shadow</th><th>Latency</th><th>Tokens</th><th>Status</th><th>Trace</th></tr></thead>
+    <tbody id="recent-req"></tbody></table>
+  </section>
+
+  <section>
+    <h2>Recent spans (from the trace store)</h2>
+    <table><thead><tr><th>Span</th><th>Trace</th><th>Duration ms</th><th>Status</th></tr></thead>
+    <tbody id="recent-spans"></tbody></table>
+  </section>
+</div>
+<script>
+let lastRequestId = null;
+async function load() {
+  const s = await (await fetch('/api/stats')).json();
+  const t = s.totals, L = s.latency;
+  document.getElementById('totals').innerHTML = [
+    ['Requests', t.requests, ''],
+    ['Tool calls', t.tool_calls, t.spans + ' spans total'],
+    ['Total tokens', t.total_tokens, t.prompt_tokens + ' in · ' + t.completion_tokens + ' out'],
+    ['Ref. cost', '₹' + t.cost_ref_inr.toFixed(4), 'local Ollama cost: ₹0'],
+    ['Error rate', t.error_rate_pct + '%', t.errors + ' errors'],
+    ['p50 / p95 e2e', (L.e2e_p50_ms ?? '—') + ' / ' + (L.e2e_p95_ms ?? '—') + ' ms', 'tool p95: ' + (L.tool_p95_ms ?? '—') + ' ms'],
+    ['Shadow runs', t.shadow_runs, '5% sampled'],
+    ['Feedback 👍', (t.positive_pct ?? '—') + '%', t.feedback_up + ' up · ' + t.feedback_down + ' down'],
+  ].map(([l, v, sub]) => `<div class="card"><div class="label">${l}</div><div class="value">${v}</div><div class="sub">${sub}</div></div>`).join('');
+
+  document.getElementById('slos').innerHTML = s.slos.map(x =>
+    `<tr><td>${x.name}</td><td>${x.actual ?? 'no data yet'} ${x.actual != null ? x.unit : ''}</td>
+     <td>${!x.evaluated ? '<span class="badge nodata">NO DATA</span>'
+       : x.passed ? '<span class="badge pass">PASS</span>' : '<span class="badge fail">FAIL</span>'}</td></tr>`).join('');
+
+  document.getElementById('per-model').innerHTML = Object.entries(s.per_model).map(([m, v]) =>
+    `<tr><td>${m}</td><td>${v.requests}</td><td>${v.total_tokens}</td><td>₹${v.cost_ref_inr.toFixed(4)}</td><td>${v.errors}</td><td>${v.p95_ms ?? '—'}</td></tr>`).join('')
+    || '<tr><td colspan="6" class="muted">No requests yet.</td></tr>';
+
+  document.getElementById('per-tool').innerHTML = Object.entries(s.per_tool).map(([m, v]) =>
+    `<tr><td>${m}</td><td>${v.calls}</td><td>${v.avg_ms}</td><td>${v.p95_ms ?? '—'}</td><td>${v.errors}</td></tr>`).join('')
+    || '<tr><td colspan="5" class="muted">No tool calls yet.</td></tr>';
+
+  const sh = s.shadow;
+  document.getElementById('shadow').innerHTML =
+    `<table><thead><tr><th></th><th>Runs</th><th>avg ms</th><th>p95 ms</th><th>avg tokens</th></tr></thead><tbody>
+     <tr><td>Primary (temp 0.2)</td><td>${sh.primary.runs}</td><td>${sh.primary.avg_ms ?? '—'}</td><td>${sh.primary.p95_ms ?? '—'}</td><td>${sh.primary.avg_tokens ?? '—'}</td></tr>
+     <tr><td>Shadow (temp 0.9)</td><td>${sh.shadow.runs}</td><td>${sh.shadow.avg_ms ?? '—'}</td><td>${sh.shadow.p95_ms ?? '—'}</td><td>${sh.shadow.avg_tokens ?? '—'}</td></tr>
+     </tbody></table><p class="muted">Sampling rate: ${sh.rate_pct}% · ${sh.note}</p>`;
+
+  const fb = s.feedback;
+  document.getElementById('feedback').innerHTML =
+    `<p>Positive: <strong>${fb.positive_pct ?? '—'}%</strong> (${t.feedback_up} up / ${t.feedback_down} down, ${t.feedback_total} votes)</p>` +
+    (fb.recent_negative.length
+      ? '<p class="muted">Recent negative feedback:</p><ul>' + fb.recent_negative.map(n =>
+          `<li class="neg">#${n.request_id} — ${n.comment ? n.comment : '(no comment)'} <span class="muted">${n.created_at}</span></li>`).join('') + '</ul>'
+      : '<p class="muted">No negative feedback yet.</p>');
+
+  document.getElementById('recent-req').innerHTML = s.recent_requests.map(r =>
+    `<tr><td>${r.id}</td><td>${r.question}</td><td>${r.model}</td><td>${r.shadow ? 'yes' : '—'}</td>
+     <td>${r.latency_ms} ms</td><td>${r.total_tokens}</td><td>${r.status}</td><td>${r.trace_id}</td></tr>`).join('')
+    || '<tr><td colspan="8" class="muted">No requests yet.</td></tr>';
+
+  document.getElementById('recent-spans').innerHTML = s.recent_spans.map(x =>
+    `<tr><td>${x.name}</td><td>${x.trace_id}</td><td>${x.duration_ms}</td><td>${x.status}</td></tr>`).join('');
+}
+async function ask() {
+  const q = document.getElementById('q').value;
+  document.getElementById('answer').textContent = 'Thinking…';
+  const r = await (await fetch('/ask', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({question: q})})).json();
+  lastRequestId = r.request_id;
+  document.getElementById('answer').innerHTML =
+    `<strong>Answer (model: ${r.model}${r.shadow_sampled ? ' · shadow run also recorded' : ''}):</strong><br>` +
+    r.answer.replace(/</g,'&lt;') +
+    `<br><span class="muted">${r.latency_ms} ms · ${r.tokens.total} tokens · ref. cost ₹${r.cost_ref_inr} · trace ${String(r.trace_id).slice(0,16)}</span>`;
+  document.getElementById('fb').style.display = 'flex';
+  document.getElementById('fbmsg').textContent = '';
+  load();
+}
+async function sendFeedback(vote) {
+  if (!lastRequestId) return;
+  const comment = vote === 'down' ? prompt('What was wrong with this answer? (optional)') : null;
+  await fetch('/feedback', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({request_id: lastRequestId, vote, comment})});
+  document.getElementById('fbmsg').textContent = 'Thanks — recorded.';
+  load();
+}
+load();
+setInterval(load, 5000);
+</script>
+</body>
+</html>
